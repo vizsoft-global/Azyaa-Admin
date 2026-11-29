@@ -310,6 +310,45 @@ function fakeSv(getBody) {
     "item tracking is delivery_order_id",
   );
 
+  // A pickup cancelled by hand in the panel: its entry is cancelled, the item is
+  // ready again with no tracking, and no "requested" job is left to move the number on.
+  const cancelledOrder = (await db.doc("orders/ord1").get()).data();
+  await db.doc("orders/ord1").update({
+    delivery_info_list: cancelledOrder.delivery_info_list.map((entry) =>
+      entry.delivery_tracking_id === "SV-DEL-1" ? Object.assign({}, entry, { status: "cancelled" }) : entry,
+    ),
+    order_items: Object.assign({}, cancelledOrder.order_items, {
+      cart_items: cancelledOrder.order_items.cart_items.map((item) =>
+        item.product_id === "CUSTOM1"
+          ? Object.assign({}, item, { product_pickup_info: Object.assign({}, item.product_pickup_info, { status: "Ready to Pickup", delivery_id: "", delivery_tracking_id: "" }) })
+          : item,
+      ),
+    }),
+  });
+  await db.doc("store_valley_delivery_jobs/ORD1-CM-uidA").update({ status: jobs.STATUS.QUEUED });
+  const redoCalls = [];
+  const svRedo = {
+    calls: redoCalls,
+    async request(opts) {
+      redoCalls.push(opts);
+      if (opts.method === "GET") {
+        return opts.path === "/pickup-requests/PKP-ORD1-CM-uidA"
+          ? { status: 200, body: { request_id: "SV-PKP-1", delivery_order_id: "SV-DEL-1", status: "pending" } }
+          : { status: 404, body: {} };
+      }
+      return { status: 200, body: { request_id: "SV-PKP-2", delivery_order_id: "SV-DEL-2", external_request_id: opts.body.external_request_id, status: "pending" } };
+    },
+  };
+  const redo = await processDeliveryJob(db, "ORD1-CM-uidA", { sv: svRedo });
+  assertEqual(redo.ok, true, "re-book after a cancelled pickup ok");
+  const redoPost = redoCalls.find((call) => call.method === "POST");
+  assertEqual(!!redoPost, true, "a cancelled request is not reused: a new one is posted");
+  assertEqual(redoPost.body.external_request_id, "PKP-ORD1-CM-uidA-R2", "the new request takes the next number");
+  assertEqual(redo.trackingId, "SV-DEL-2", "the item gets the new tracking number");
+  const afterRedo = (await db.doc("orders/ord1").get()).data();
+  const redone = afterRedo.order_items.cart_items.find((item) => item.product_id === "CUSTOM1");
+  assertEqual(redone.product_pickup_info.delivery_tracking_id, "SV-DEL-2", "item holds the new pickup");
+
   console.log("store_valley_delivery_jobs_ops.test.js ok");
 })().catch((error) => {
   console.error(error);
