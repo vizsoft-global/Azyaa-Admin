@@ -398,4 +398,20 @@ assertEqual(
   "webhook maps pickup id to order",
 );
 
+const cancelledList = { delivery_info_list: [{ delivery_tracking_id: "T1", status: "Cancelled" }, { delivery_tracking_id: "T2", status: "REQUESTED" }] };
+assertEqual(jobs.trackingCancelledOnOrder(cancelledList, "T1"), true, "a cancelled entry uses up its request");
+assertEqual(jobs.trackingCancelledOnOrder(cancelledList, "T2"), false, "an open entry does not");
+assertEqual(jobs.trackingCancelledOnOrder(cancelledList, "T9"), false, "an unknown tracking does not");
+assertEqual(jobs.trackingCancelledOnOrder(cancelledList, ""), false, "an empty tracking does not");
+assertEqual(jobs.trackingCancelledOnOrder({}, "T1"), false, "an order with no list does not");
+assertEqual(
+  jobs.trackingCancelledOnOrder({ delivery_info_list: [{ delivery_tracking_id: "T1", status: "cancelled" }, { delivery_tracking_id: "T1", status: "REQUESTED" }] }, "T1"),
+  false,
+  "a request recorded again as open is not used up",
+);
+assertEqual(jobs.redoClientOrderId("ORD1-CM-uidA", 1), "ORD1-CM-uidA", "first request keeps the job id");
+assertEqual(jobs.redoClientOrderId("ORD1-CM-uidA", 3), "ORD1-CM-uidA-R3", "a redo takes its own number");
+assertEqual(ids.baseOrderId("ORD1-CM-uidA-R2"), "ORD1", "a redo still maps to its order");
+assertEqual(ids.shipmentTypeFromClientOrderId("ORD1-CM-uidA-R2"), "custom", "a redo is still a pickup");
+
 console.log("store_valley_delivery_jobs.test.js ok");

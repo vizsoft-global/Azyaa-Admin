@@ -363,16 +363,19 @@ async function processCustom(db, job, orderSnap, sv) {
     db,
     items.map((item) => String(item.product_id)),
   );
-  const payload = jobs.customPickupPayload({
-    job: {
-      id: job.id,
-      clientOrderId: job.client_order_id || job.id,
-      designerUid: job.designer_uid,
-    },
-    order,
-    designer,
-    inventoryByProduct: inventory,
-  });
+  const baseClientOrderId = job.client_order_id || job.id;
+  const payloadFor = (attempt) =>
+    jobs.customPickupPayload({
+      job: {
+        id: job.id,
+        clientOrderId: jobs.redoClientOrderId(baseClientOrderId, attempt),
+        designerUid: job.designer_uid,
+      },
+      order,
+      designer,
+      inventoryByProduct: inventory,
+    });
+  let payload = payloadFor(1);
   if (!payload.ok) {
     await failJob(jobRef, payload.code);
     await orderSnap.ref.update({
@@ -381,8 +384,32 @@ async function processCustom(db, job, orderSnap, sv) {
     });
     return { ok: false, code: payload.code, shouldReleaseShipped: false };
   }
-  const externalId = payload.body.external_request_id;
-  const existing = await getExisting(sv, "/pickup-requests/" + externalId);
+  // A request this order already shows as cancelled is used up: move to the
+  // next number instead of recording the cancelled pickup again.
+  let existing = await getExisting(
+    sv,
+    "/pickup-requests/" + payload.body.external_request_id,
+  );
+  for (
+    let attempt = 2;
+    existing.found &&
+    jobs.trackingCancelledOnOrder(order, trackingFromPickup(existing.body));
+    attempt += 1
+  ) {
+    if (attempt > jobs.MAX_REDO) {
+      await failJob(jobRef, "too_many_cancelled_pickups");
+      await orderSnap.ref.update({
+        custom_shipping_request_status: "FAILED",
+        updated_at: timestamp(),
+      });
+      return { ok: false, code: "too_many_cancelled_pickups", shouldReleaseShipped: false };
+    }
+    payload = payloadFor(attempt);
+    existing = await getExisting(
+      sv,
+      "/pickup-requests/" + payload.body.external_request_id,
+    );
+  }
   let body = existing.body;
   let pickupOtp = "";
   if (!existing.found) {

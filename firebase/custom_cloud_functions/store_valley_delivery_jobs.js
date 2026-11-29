@@ -466,6 +466,33 @@ function customPickupPayload(input) {
   };
 }
 
+// A pickup cancelled by hand keeps its entry on the order, marked cancelled.
+// Store Valley still holds that request under its number, so the number is
+// used up: the next request for the same job takes "-R2", "-R3", ...
+function trackingCancelledOnOrder(order, trackingId) {
+  const id = String(trackingId || "");
+  const list = Array.isArray(order && order.delivery_info_list)
+    ? order.delivery_info_list
+    : [];
+  const hit = list.filter(
+    (entry) => entry && String(entry.delivery_tracking_id || "") === id,
+  );
+  if (!id || !hit.length) {
+    return false;
+  }
+  return hit.every((entry) => {
+    const status = String(entry.status || "").toLowerCase();
+    return status === "cancelled" || status === "canceled";
+  });
+}
+
+function redoClientOrderId(base, attempt) {
+  const id = String(base || "");
+  return attempt > 1 ? id + "-R" + attempt : id;
+}
+
+const MAX_REDO = 5;
+
 function leaseMillis(value) {
   if (value == null) {
     return NaN;
@@ -564,6 +591,9 @@ module.exports = {
   customerAddressFromOrder,
   warehouseDeliveryPayload,
   customPickupPayload,
+  trackingCancelledOnOrder,
+  redoClientOrderId,
+  MAX_REDO,
   canClaim,
   shouldSweep,
   notifyCustomerFromOrder,
