@@ -1,4 +1,5 @@
 const crypto = require("crypto");
+const order = require("./store_valley_webhook_order.js");
 const {
   trackingIdsFrom,
   entryMatchesTracking,
@@ -212,5 +213,19 @@ assertEqual(keptSelftest.selftest, true, "self-test is marked");
 assertEqual(keptSelftest.status, null, "self-test has no status");
 assertEqual(webhookEventRecord(null).event_id, null, "null-safe");
 assertEqual(webhookEventRecord(undefined).has_photo, false, "null-safe flags");
+
+// Simulated updates touch only the check page's own test records.
+assertEqual(order.webhookEventRecord({ event_id: "e", simulated: true }).simulated, true, "the record keeps the simulated mark");
+assertEqual(order.webhookEventRecord({ event_id: "e" }).simulated, false, "a real update is not marked");
+const simPatch = order.simulatedPatch({ status: "pickup_completed", simulated: true, data: { otp_verification: { status: "verified", failed_attempts: 1 }, proof: { photo_url: "p" } } });
+assertEqual(simPatch.status, "pickup_completed", "simulated status");
+assertEqual(simPatch.simulated_update, true, "the test record is marked simulated");
+assertEqual(simPatch.otp_verification_status, "verified", "simulated code check");
+assertEqual(simPatch.otp_failed_attempts, 1, "simulated wrong attempts");
+assertEqual(simPatch.proof_photo_url, "p", "simulated photo");
+assertEqual(order.simulatedPatch({ resource_type: "delivery_order", new_status: "assigned", simulated: true }).status, "order_assigned", "delivery status is mapped as usual");
+assertEqual(order.isSimulatedTarget({ selftest: true, test_run: "1129A" }), true, "a check-page record may be changed");
+assertEqual(order.isSimulatedTarget({ test_run: "1129A" }), false, "a record not marked as a test may not");
+assertEqual(order.isSimulatedTarget({ selftest: true }), false, "a record with no run may not");
 
 console.log("store_valley_webhook.test.js ok");

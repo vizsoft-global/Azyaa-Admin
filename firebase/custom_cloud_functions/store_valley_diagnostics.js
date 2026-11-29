@@ -113,6 +113,7 @@ function shapeEvent(id, data, detailed) {
       : 0;
     event.has_photo = src.has_photo === true;
     event.has_signature = src.has_signature === true;
+    event.simulated = src.simulated === true;
   }
   return event;
 }
@@ -139,6 +140,89 @@ function signedRequest(event, secret, timestamp) {
       "X-StoreValley-Signature-Timestamp": stamp,
     },
   };
+}
+
+/* ---------- simulated updates (rehearsing a check-page test) ---------- */
+
+const SIM_RESOURCES = {
+  warehouse_intake_request: ["intake_created", "pickup_scheduled", "pickup_completed", "verification_passed", "verification_failed", "stored"],
+  pickup_request: ["request_created", "pickup_scheduled", "pickup_completed"],
+  return_request: ["return_initiated", "pickup_scheduled", "pickup_completed", "verification_passed", "verification_failed", "return_completed"],
+  delivery_order: ["order_assigned", "out_for_delivery", "delivered", "cancelled"],
+};
+const SIM_REFERENCE = /^AZT-[0-9A-Z]+-[A-Z]+$/;
+const SIM_PROOF_URL = "https://simulated.invalid/proof";
+
+/**
+ * The update the simulate button sends: a known kind and status, for a
+ * check-page reference only ("AZT-<run>-<test>"), marked `simulated`. Stock
+ * updates and real order numbers are refused.
+ */
+function simulatedEvent(input, nowMs) {
+  const src = input && typeof input === "object" ? input : {};
+  const resourceType = String(src.resource_type || "");
+  const status = String(src.status || "");
+  const reference = String(src.reference || "").trim();
+  const allowed = SIM_RESOURCES[resourceType];
+  if (!allowed || !allowed.includes(status)) {
+    return { ok: false, message: "This kind of update cannot be simulated." };
+  }
+  if (!SIM_REFERENCE.test(reference)) {
+    return { ok: false, message: "Only a check-page test (a reference starting with AZT-) can be simulated." };
+  }
+  const event = {
+    event_id: "simulated_" + nowMs + "_" + status,
+    event_type: "storevalley." + resourceType + "." + status,
+    resource_type: resourceType,
+    resource_id: textOrNull(src.resource_id),
+    delivery_order_id: textOrNull(src.delivery_order_id),
+    timestamp: new Date(nowMs).toISOString(),
+    simulated: true,
+    data: {},
+  };
+  if (resourceType === "delivery_order") {
+    event.client_order_id = reference;
+    event.new_status = status;
+  } else {
+    event.external_request_id = reference;
+    event.status = status;
+  }
+  const attempts = Math.max(0, Math.min(5, Math.trunc(Number(src.otp_failed_attempts) || 0)));
+  if (src.otp_status === "verified" || attempts > 0) {
+    event.data.otp_verification = {
+      required: true,
+      status: src.otp_status === "verified" ? "verified" : "pending",
+      failed_attempts: attempts,
+    };
+  }
+  if (src.photo === true || src.signature === true) {
+    event.data.proof = {
+      photo_url: src.photo === true ? SIM_PROOF_URL : null,
+      signature_url: src.signature === true ? SIM_PROOF_URL : null,
+      proof_id: "simulated",
+    };
+  }
+  return { ok: true, event };
+}
+
+async function simulateUpdate(input) {
+  const configuredBase = configValue("base_url", "STOREVALLEY_BASE_URL", "");
+  if (environmentName(configuredBase || DEFAULT_BASE_URL, !!configuredBase) === "production") {
+    throw new functions.https.HttpsError("failed-precondition", "Updates cannot be simulated while connected to Store Valley's real system.");
+  }
+  const secret = configValue("webhook_secret", "STOREVALLEY_WEBHOOK_SECRET", "");
+  const url = webhookUrl(process.env);
+  if (!secret || !url) {
+    throw new functions.https.HttpsError("failed-precondition", "The webhook address or secret is not configured.");
+  }
+  const now = Date.now();
+  const built = simulatedEvent(input, now);
+  if (!built.ok) {
+    throw new functions.https.HttpsError("invalid-argument", built.message);
+  }
+  const request = signedRequest(built.event, secret, now);
+  const status = await postWebhook(url, request.rawBody, request.headers);
+  return { event_id: built.event.event_id, status, ok: status === 200 };
 }
 
 function wrongSignature(signature) {
@@ -448,7 +532,7 @@ async function moveCodes(db, dryRun) {
 exports.storeValleyDiagnostics = functions
   .runWith({ timeoutSeconds: 300, memory: "256MB" })
   .https.onCall(async (data, context) => {
-    await requireStaff(context, { noDesigner: true });
+    const staff = await requireStaff(context, { noDesigner: true });
     const action = String((data && data.action) || "status");
     const db = admin.firestore();
     if (action === "status") {
@@ -456,6 +540,12 @@ exports.storeValleyDiagnostics = functions
     }
     if (action === "webhook_selftest") {
       return webhookSelftest();
+    }
+    if (action === "simulate_update") {
+      if (!staff || staff.roleKey !== "super_admin") {
+        throw new functions.https.HttpsError("permission-denied", "Only a super admin can simulate an update.");
+      }
+      return simulateUpdate(data && data.event);
     }
     if (action === "events") {
       const ids = cleanIds(data && data.ids);
@@ -472,6 +562,7 @@ exports.storeValleyDiagnostics = functions
   });
 
 module.exports.hostOf = hostOf;
+module.exports.simulatedEvent = simulatedEvent;
 module.exports.environmentName = environmentName;
 module.exports.webhookUrl = webhookUrl;
 module.exports.isoOrNull = isoOrNull;
