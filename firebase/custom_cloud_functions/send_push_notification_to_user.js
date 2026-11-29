@@ -1,6 +1,7 @@
 const functions = require("firebase-functions");
 const admin = require("firebase-admin");
 const { requireStaff } = require("./store_valley_staff.js");
+const { pushPageData } = require("./push_page_data.js");
 exports.sendPushNotificationToUser = functions.https.onCall(
   async (data, context) => {
     // Office staff only: checked before anything else.
@@ -62,24 +63,14 @@ exports.sendPushNotificationToUser = functions.https.onCall(
       },
       token: fcmToken,
       data: {
-        // Custom data to pass to your app when notification is tapped
-        // Ensure these keys match what you expect in FlutterFlow's "Notification Clicked Actions"
+        // Read by the app when the notification is tapped.
         userId: userId,
-        // Example for navigating to a page:
-        initialPage: initialPageName || "HomePage", // Default to Home if not specified
+        ...pushPageData(initialPageName, initialPageParameters),
       },
     };
 
     if (imageUrl) {
       message.notification.imageUrl = imageUrl;
-    }
-
-    if (
-      initialPageParameters &&
-      Object.keys(initialPageParameters).length > 0
-    ) {
-      // Merge initialPageParameters into the data payload
-      Object.assign(message.data, initialPageParameters);
     }
 
     // --- Send the Push Notification ---

@@ -1,6 +1,7 @@
 const functions = require("firebase-functions");
 const admin = require("firebase-admin");
 const { requireStaff } = require("./store_valley_staff.js");
+const { pushPageData } = require("./push_page_data.js");
 // To avoid deployment errors, do not call admin.initializeApp() in your code
 
 exports.sendPushNotificationToUsers = functions.https.onCall(
@@ -106,8 +107,7 @@ exports.sendPushNotificationToUsers = functions.https.onCall(
           },
           data: {
             userId: userId,
-            initialPage: initialPageName || "HomePage",
-            ...(initialPageParameters || {}),
+            ...pushPageData(initialPageName, initialPageParameters),
           },
         };
 
