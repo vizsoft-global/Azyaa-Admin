@@ -29,6 +29,8 @@ const {
   eventStatus,
   verifySignature,
   webhookEventRecord,
+  simulatedPatch,
+  isSimulatedTarget,
 } = require("./store_valley_webhook_order.js");
 
 function configValue(key, envName) {
@@ -488,6 +490,27 @@ async function applyInventoryEvent(event) {
   }
 }
 
+async function applySimulatedEvent(event) {
+  const ids = [
+    event.resource_id,
+    event.external_request_id,
+    event.client_order_id,
+    event.delivery_order_id,
+  ];
+  const docs = uniqueDocs([
+    ...(await queryByField("logistics_response", "swftTrackID", ids)),
+    ...(await queryByField("logistics_response", "reference", ids)),
+  ]).filter((doc) => isSimulatedTarget(doc.data()));
+  const patch = {
+    ...simulatedPatch(event),
+    updated_at: admin.firestore.FieldValue.serverTimestamp(),
+  };
+  for (const doc of docs) {
+    await doc.ref.set(patch, { merge: true });
+  }
+  return docs.length;
+}
+
 exports.storeValleyWebhook = functions.https.onRequest(async (req, res) => {
   if (req.method !== "POST") {
     res.status(405).send("Method not allowed");
@@ -555,6 +578,16 @@ exports.storeValleyWebhook = functions.https.onRequest(async (req, res) => {
       received_at: admin.firestore.FieldValue.serverTimestamp(),
     });
     res.status(200).json({ ok: true, selftest: true });
+    return;
+  }
+  if (event.simulated === true) {
+    // From the check page's simulate button: only its own test records change.
+    const touched = await applySimulatedEvent(event);
+    await eventRef.set({
+      ...webhookEventRecord(event),
+      received_at: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    res.status(200).json({ ok: true, simulated: true, records: touched });
     return;
   }
   if (resourceType === "delivery_order") {

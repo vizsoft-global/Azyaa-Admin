@@ -11,6 +11,7 @@ const {
   sortOldestFirst,
 } = require("./store_valley_diagnostics.js");
 const { verifySignature } = require("./store_valley_webhook_order.js");
+const diag = require("./store_valley_diagnostics.js");
 
 function assertEqual(actual, expected, label) {
   if (actual !== expected) {
@@ -145,5 +146,29 @@ assertEqual(
   "a,b,c",
   "oldest first, undated first",
 );
+
+// Simulated updates: only for a check-page test, only known kinds and statuses.
+const sim = diag.simulatedEvent(
+  { resource_type: "warehouse_intake_request", status: "pickup_completed", reference: "AZT-1129A-INT", resource_id: "REQ1", delivery_order_id: "DEL1", otp_status: "verified", otp_failed_attempts: 1, photo: true, signature: true },
+  1700000000000,
+);
+assertEqual(sim.ok, true, "a test reference is accepted");
+assertEqual(sim.event.simulated, true, "the update says it is simulated");
+assertEqual(sim.event.event_id, "simulated_1700000000000_pickup_completed", "simulated id");
+assertEqual(sim.event.event_type, "storevalley.warehouse_intake_request.pickup_completed", "event type");
+assertEqual(sim.event.external_request_id, "AZT-1129A-INT", "reference travels as the external id");
+assertEqual(sim.event.status, "pickup_completed", "status");
+assertEqual(sim.event.data.otp_verification.status, "verified", "code check");
+assertEqual(sim.event.data.otp_verification.failed_attempts, 1, "wrong attempts");
+assertEqual(/simulated/.test(sim.event.data.proof.photo_url), true, "photo is marked simulated");
+const simDelivery = diag.simulatedEvent({ resource_type: "delivery_order", status: "delivered", reference: "AZT-1129A-DLV", resource_id: "ORD1" }, 5);
+assertEqual(simDelivery.event.client_order_id, "AZT-1129A-DLV", "a delivery carries the reference as client order id");
+assertEqual(simDelivery.event.new_status, "delivered", "a delivery carries new_status");
+assertEqual("proof" in simDelivery.event.data, false, "no proof unless asked");
+assertEqual(diag.simulatedEvent({ resource_type: "delivery_order", status: "delivered", reference: "ORDAZYA1269-RM" }, 5).ok, false, "a real order is refused");
+assertEqual(diag.simulatedEvent({ resource_type: "inventory", status: "updated", reference: "AZT-1129A-INT" }, 5).ok, false, "stock cannot be simulated");
+assertEqual(diag.simulatedEvent({ resource_type: "pickup_request", status: "anything", reference: "AZT-1129A-DSG" }, 5).ok, false, "an unknown status is refused");
+assertEqual(diag.simulatedEvent(null, 5).ok, false, "nothing is refused");
+assertEqual(diag.simulatedEvent({ resource_type: "pickup_request", status: "pickup_completed", reference: "AZT-1129A-DSG", otp_failed_attempts: 99 }, 5).event.data.otp_verification.failed_attempts, 5, "wrong attempts are capped");
 
 console.log("store_valley_diagnostics tests passed");

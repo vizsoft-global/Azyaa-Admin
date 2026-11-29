@@ -124,10 +124,45 @@ function webhookEventRecord(event) {
     has_photo: !!proof.photo_url,
     has_signature: !!proof.signature_url,
     selftest: src.resource_type === "selftest",
+    simulated: src.simulated === true,
   };
 }
 
+/**
+ * A simulated update is sent by the check page's own "simulate" button, signed
+ * like a real one, to rehearse a test without Store Valley. It may change only
+ * the check page's own test records, and marks each one it touches.
+ */
+function simulatedPatch(event) {
+  const src = event && typeof event === "object" ? event : {};
+  const data = src.data && typeof src.data === "object" ? src.data : {};
+  const otp = data.otp_verification && typeof data.otp_verification === "object" ? data.otp_verification : {};
+  const proof = data.proof && typeof data.proof === "object" ? data.proof : {};
+  const status = eventStatus(src);
+  const attempts = Number(otp.failed_attempts);
+  const patch = { status, state: status, simulated_update: true };
+  if (otp.status) {
+    patch.otp_verification_status = String(otp.status);
+  }
+  if (Number.isFinite(attempts) && attempts > 0) {
+    patch.otp_failed_attempts = Math.trunc(attempts);
+  }
+  if (proof.photo_url) {
+    patch.proof_photo_url = String(proof.photo_url);
+  }
+  if (proof.signature_url) {
+    patch.proof_signature_url = String(proof.signature_url);
+  }
+  return patch;
+}
+
+function isSimulatedTarget(record) {
+  return !!record && record.selftest === true && !!record.test_run;
+}
+
 module.exports = {
+  simulatedPatch,
+  isSimulatedTarget,
   signWebhookBody,
   webhookEventRecord,
   trackingIdsFrom,
