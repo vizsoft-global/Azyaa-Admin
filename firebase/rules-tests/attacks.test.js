@@ -253,10 +253,56 @@ async function shop(env) {
   await ok(deleteDoc(doc(superDb, "payment_response", "pr1")), "super admin deletes a payment result");
 }
 
+/** Virtual try-on: keys and settings are for the back office only; a customer sees and archives only their own try-ons. */
+async function tryon(env) {
+  await seedDocs(env, "tryon_providers", { google: { provider_id: "google", api_key: "secret-key" } });
+  await seedDocs(env, "tryon_models", { m1: { model_id: "m1", enabled: true } });
+  await seedDocs(env, "tryon_settings", { current: { enabled: true, prompt: "p" }, public: { enabled: true, credit_cost_hint: 1, wishlist_preview_enabled: true } });
+  await seedDocs(env, "tryon_requests", {
+    "tr-cust1": { id: "tr-cust1", user_id: "cust1", status: "completed", result: "https://r", credits_charged: 1 },
+    "tr-cust2": { id: "tr-cust2", user_id: "cust2", status: "completed", result: "https://r2", credits_charged: 1 },
+  });
+  const anon = dbOf(env, "anon");
+  const cust1 = dbOf(env, "cust1");
+
+  for (const who of ["anon", "cust1", "designer1", "admin1", "super1"]) {
+    const db = dbOf(env, who);
+    const name = who;
+    await no(getDoc(doc(db, "tryon_providers", "google")), name + " reads a provider key");
+    await no(getDocs(collection(db, "tryon_providers")), name + " lists provider keys");
+    await no(setDoc(doc(db, "tryon_providers", "google"), { api_key: "mine" }), name + " writes a provider key");
+    await no(getDoc(doc(db, "tryon_models", "m1")), name + " reads a try-on model");
+    await no(getDoc(doc(db, "tryon_settings", "current")), name + " reads the try-on settings");
+    await no(setDoc(doc(db, "tryon_settings", "public"), { enabled: false }), name + " writes the public try-on values");
+    await no(setDoc(doc(db, "tryon_requests", "made-by-" + name), { user_id: who, status: "completed", result: "https://free", source: "function" }), name + " creates a try-on request");
+  }
+  await no(getDoc(doc(anon, "tryon_settings", "public")), "anon reads the public try-on values");
+  await ok(getDoc(doc(cust1, "tryon_settings", "public")), "customer reads the public try-on values");
+
+  await ok(getDoc(doc(cust1, "tryon_requests", "tr-cust1")), "customer reads own try-on");
+  await ok(getDocs(query(collection(cust1, "tryon_requests"), where("user_id", "==", "cust1"), where("status", "==", "completed"))), "virtual_try_on_widget.dart history: own completed try-ons");
+  await no(getDoc(doc(cust1, "tryon_requests", "tr-cust2")), "customer reads someone else's try-on");
+  await no(getDocs(collection(cust1, "tryon_requests")), "customer lists every try-on");
+  await no(getDocs(query(collection(cust1, "tryon_requests"), where("user_id", "==", "cust2"))), "customer lists someone else's try-ons");
+  await no(getDoc(doc(anon, "tryon_requests", "tr-cust1")), "anon reads a try-on");
+
+  await no(updateDoc(doc(cust1, "tryon_requests", "tr-cust1"), { status: "pending" }), "customer re-queues a try-on without paying");
+  await no(updateDoc(doc(cust1, "tryon_requests", "tr-cust1"), { status: "archived", result: "https://other" }), "customer changes a result while archiving");
+  await no(updateDoc(doc(cust1, "tryon_requests", "tr-cust1"), { credits_charged: 0 }), "customer edits what a try-on cost");
+  await no(updateDoc(doc(cust1, "tryon_requests", "tr-cust2"), { status: "archived" }), "customer archives someone else's try-on");
+  await no(deleteDoc(doc(cust1, "tryon_requests", "tr-cust1")), "customer deletes a try-on");
+  await seedDocs(env, "tryon_requests", { "tr-cust1-wait": { id: "tr-cust1-wait", user_id: "cust1", status: "pending", credits_charged: 1 } });
+  await no(updateDoc(doc(cust1, "tryon_requests", "tr-cust1-wait"), { status: "archived" }), "customer archives a try-on that is still waiting (its credit would be lost)");
+  await seedDocs(env, "tryon_request_logs", { "tr-cust1": { error_detail: "provider said" } });
+  await no(getDoc(doc(cust1, "tryon_request_logs", "tr-cust1")), "customer reads what the provider said");
+  await ok(updateDoc(doc(cust1, "tryon_requests", "tr-cust1"), { status: "archived" }), "v_t_o_delete_confirm_widget.dart: customer archives own try-on");
+}
+
 async function runAttacks(env) {
   await identity(env);
   await privateRecords(env);
   await shop(env);
+  await tryon(env);
 }
 
 module.exports = { runAttacks };
