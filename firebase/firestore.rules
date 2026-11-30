@@ -322,9 +322,14 @@ service cloud.firestore {
       allow read: if signedIn() && resource.data.user_id == request.auth.uid;
       allow update: if signedIn()
         && resource.data.user_id == request.auth.uid
+        && resource.data.status in ['completed', 'failed']
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
         && request.resource.data.status == 'archived';
       allow create, delete: if false;
+    }
+    // What a provider said about a failed try-on: for the panel, through tryonAdmin.
+    match /tryon_request_logs/{document} {
+      allow read, write: if false;
     }
 
     // Store Valley's answers and latest status. Read by the customer app for

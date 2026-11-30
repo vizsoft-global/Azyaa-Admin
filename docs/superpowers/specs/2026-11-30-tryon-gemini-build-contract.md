@@ -171,3 +171,26 @@ photo; keep the person's face, body shape, skin tone, hair and the background;
 keep the garment's colour, pattern and cut; photorealistic; one image.
 `wishlist_prompt`: the same, but the person stands in the pose of the model in
 the garment photo, full body, plain studio background.
+
+## Changes after the independent review (30 Nov 2026)
+
+- The customer may archive a request only when it is `completed` or `failed`
+  (archiving a waiting one would lose its credit).
+- `error` on a request is a fixed sentence per `error_code`. The provider's own
+  words are filed in `tryon_request_logs/{request_id}` (no client access) and
+  returned by `tryonAdmin` `get_request` as `error_detail`.
+- A job writes `completed` or `failed` only while its own attempt is still the
+  one running, so a run that wakes up late cannot undo a refund or a retry.
+- The sweep also ends requests left `pending` for ten minutes, with a refund.
+- One model's time limit is at most 240 seconds; a job keeps to 480 in all and
+  does not start the alternative model with under 50 seconds left.
+- Pictures are fetched only from this project's storage or a public https
+  address, checked at every redirect, 7 MB each at most.
+- A wishlist preview's document id is `wl_<eventId>_<productId>`, so a repeated
+  event cannot make two. A customer cannot retry a preview or a test.
+- An admin's test may use a model that is switched off.
+
+Known and not solved here (existing rules, owner's decision): any signed-in
+client can still write `users/{uid}.user_vto` (so credits can be forged) and
+update any product; result pictures under `users/{uid}/` are readable by anyone
+with the address. These belong to the next stage of the rules lockdown.

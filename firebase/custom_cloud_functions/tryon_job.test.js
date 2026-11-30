@@ -94,7 +94,7 @@ async function main() {
   assert.strictEqual(out.status, "failed");
   assert.strictEqual(w.log.generate.length, 1);
   assert.strictEqual(w.log.failed.error_code, "blocked");
-  assert.strictEqual(w.log.failed.error, "refused");
+  assert.strictEqual(w.log.failed.error_detail, "refused");
   assert.strictEqual(w.log.completed, null);
 
   // Both fail: the last failure is recorded.
@@ -161,6 +161,56 @@ async function main() {
   out = await runTryonJob("r1", w.deps);
   assert.strictEqual(out.status, "failed");
   assert.strictEqual(w.log.failed.error_code, "provider_error");
+
+  // --- after the independent review ---
+  // The run says which attempt it is, so a late finish cannot overwrite a newer one.
+  w = world({ request: { attempt: 3 }, deps: { complete: async (id, fields, attempt) => { w.log.completed = { fields, attempt }; } } });
+  await runTryonJob("r1", w.deps);
+  assert.strictEqual(w.log.completed.attempt, 3);
+  w = world({ request: { attempt: 2 }, deps: { generate: async () => { throw new TryonError("blocked", "refused by provider XYZ"); }, fail: async (id, fields, attempt) => { w.log.failed = { fields, attempt }; } } });
+  await runTryonJob("r1", w.deps);
+  assert.strictEqual(w.log.failed.attempt, 2);
+  // The customer's record carries a fixed sentence; the provider's own words go to the detail only.
+  assert.ok(!w.log.failed.fields.error.includes("XYZ"));
+  assert.strictEqual(w.log.failed.fields.error_detail, "refused by provider XYZ");
+
+  // The alternative is not started when too little of the run is left.
+  let t = 0;
+  w = world({
+    deps: {
+      now: () => t,
+      generate: async (input, opts) => {
+        w.log.generate.push({ model: input.model, timeoutMs: opts.timeoutMs });
+        t += 470000;
+        throw new TryonError("provider_error", "slow then down");
+      },
+    },
+  });
+  out = await runTryonJob("r1", w.deps);
+  assert.deepStrictEqual(w.log.generate.map((g) => g.model), ["gem"]);
+  assert.strictEqual(w.log.failed.error_code, "provider_error");
+  // And when there is time, the alternative gets only what is left.
+  t = 0;
+  w = world({
+    deps: {
+      now: () => t,
+      generate: async (input, opts) => {
+        w.log.generate.push({ model: input.model, timeoutMs: opts.timeoutMs });
+        if (input.model === "gem") {
+          t += 420000;
+          throw new TryonError("provider_error", "down");
+        }
+        return { images: [{ base64: "OUT", mimeType: "image/png" }] };
+      },
+    },
+  });
+  await runTryonJob("r1", w.deps);
+  assert.deepStrictEqual(w.log.generate.map((g) => [g.model, g.timeoutMs]), [["gem", 60000], ["gpt", 40000]]);
+
+  // An admin's test may use a model that is switched off.
+  w = world({ request: { kind: "test", model_id: "o" }, deps: { loadConfig: async () => ({ settings: withDefaults({}), models: models.map((m) => (m.model_id === "o" ? Object.assign({}, m, { enabled: false }) : m)), providers }) } });
+  out = await runTryonJob("r1", w.deps);
+  assert.strictEqual(out.status, "completed");
 
   console.log("tryon_job tests passed");
 }

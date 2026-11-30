@@ -291,6 +291,10 @@ async function tryon(env) {
   await no(updateDoc(doc(cust1, "tryon_requests", "tr-cust1"), { credits_charged: 0 }), "customer edits what a try-on cost");
   await no(updateDoc(doc(cust1, "tryon_requests", "tr-cust2"), { status: "archived" }), "customer archives someone else's try-on");
   await no(deleteDoc(doc(cust1, "tryon_requests", "tr-cust1")), "customer deletes a try-on");
+  await seedDocs(env, "tryon_requests", { "tr-cust1-wait": { id: "tr-cust1-wait", user_id: "cust1", status: "pending", credits_charged: 1 } });
+  await no(updateDoc(doc(cust1, "tryon_requests", "tr-cust1-wait"), { status: "archived" }), "customer archives a try-on that is still waiting (its credit would be lost)");
+  await seedDocs(env, "tryon_request_logs", { "tr-cust1": { error_detail: "provider said" } });
+  await no(getDoc(doc(cust1, "tryon_request_logs", "tr-cust1")), "customer reads what the provider said");
   await ok(updateDoc(doc(cust1, "tryon_requests", "tr-cust1"), { status: "archived" }), "v_t_o_delete_confirm_widget.dart: customer archives own try-on");
 }
 

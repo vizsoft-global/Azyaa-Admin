@@ -146,7 +146,7 @@ assert.strictEqual(o.cleanModel({ model_id: "x", label: "X", provider_id: "googl
 const cleaned = o.cleanModel({ model_id: "x", label: " X ", provider_id: "google", model: " m ", api_style: "interactions", resolutions: ["1K", " ", "2K"], default_resolution: "9K", credit_cost: "2", timeout_seconds: 9999, extra: { aspect_ratio: "3:4" }, enabled: true, is_default: false, sort_order: "5", junk: true });
 assert.strictEqual(cleaned.ok, false, "providers are needed to check a model");
 const ok = o.cleanModel({ model_id: "x", label: " X ", provider_id: "google", model: " m ", api_style: "interactions", resolutions: ["1K", " ", "2K"], default_resolution: "9K", credit_cost: "2", timeout_seconds: 9999, extra: { aspect_ratio: "3:4" }, enabled: true, is_default: false, sort_order: "5", junk: true }, providers);
-assert.deepStrictEqual(ok.value, { model_id: "x", label: "X", provider_id: "google", model: "m", api_style: "interactions", resolutions: ["1K", "2K"], default_resolution: "1K", credit_cost: 2, timeout_seconds: 540, prompt_override: "", extra: { aspect_ratio: "3:4" }, enabled: true, is_default: false, sort_order: 5 });
+assert.deepStrictEqual(ok.value, { model_id: "x", label: "X", provider_id: "google", model: "m", api_style: "interactions", resolutions: ["1K", "2K"], default_resolution: "1K", credit_cost: 2, timeout_seconds: 240, prompt_override: "", extra: { aspect_ratio: "3:4" }, enabled: true, is_default: false, sort_order: 5 });
 assert.deepStrictEqual(o.cleanSettings({ enabled: false, wishlist_daily_cap: 500, max_attempts: 0, prompt: "  P  ", nonsense: 1 }), { enabled: false, wishlist_daily_cap: 50, max_attempts: 1, prompt: "P" });
 assert.deepStrictEqual(o.cleanSettings({ prompt: "   " }), {}, "an empty prompt is not saved");
 assert.deepStrictEqual(o.cleanProvider({ provider_id: "google", label: " L ", enabled: false, kind: "openai", api_key: "zzz" }), { ok: true, value: { provider_id: "google", label: "L", enabled: false } });
@@ -154,5 +154,33 @@ assert.strictEqual(o.cleanProvider({ provider_id: "other" }).ok, false);
 assert.strictEqual(o.cleanKey("  sk-abc\n"), "sk-abc");
 assert.strictEqual(o.cleanKey("has space"), "");
 assert.strictEqual(o.cleanKey(""), "");
+
+// --- after the independent review ---
+// A broken bucket name is refused, not a crash.
+assert.strictEqual(o.isOwnPhoto("https://firebasestorage.googleapis.com/v0/b/%E0/o/users%2Fu1%2Fx.jpg", "u1", BUCKETS), false);
+// More addresses that point back inside.
+for (const bad of ["https://localhost./a", "https://metadata.google.internal./x", "https://100.64.0.1/a", "https://198.18.0.1/a"]) assert.strictEqual(o.isPublicHttpsUrl(bad), false, bad);
+// What the back office will fetch: the project's own storage, or a public https address.
+assert.strictEqual(o.isFetchable(photo, BUCKETS), true);
+assert.strictEqual(o.isFetchable("https://cdn.example/a.jpg", BUCKETS), true);
+assert.strictEqual(o.isFetchable("http://cdn.example/a.jpg", BUCKETS), false);
+assert.strictEqual(o.isFetchable("https://10.0.0.1/a.jpg", BUCKETS), false);
+// A wishlist preview only uses a product picture the back office will fetch.
+assert.strictEqual(o.wishlistDecision(Object.assign({}, yes, { product: { product_info: { gallery_image: ["http://cdn.example/g1.jpg"] }, product_authorizer: product.product_authorizer } })).reason, "no_picture");
+// One model may not take the whole run: 240 seconds at most.
+assert.strictEqual(o.cleanModel({ model_id: "x", label: "X", provider_id: "google", model: "m", api_style: "interactions", timeout_seconds: 9999 }, providers).value.timeout_seconds, 240);
+// An admin can test a model before switching it on; customers never get a switched-off one.
+assert.strictEqual(o.pickModel({ settings, models, providers, modelId: "off", allowDisabled: true }).model.model_id, "off");
+assert.strictEqual(code(() => o.pickModel({ settings, models, providers, modelId: "off" })), "no_model");
+// The customer is told a fixed sentence per failure, never the provider's own words.
+for (const c of ["invalid_key", "rate_limited", "blocked", "provider_error", "timeout", "no_image", "bad_input", "no_model"]) assert.ok(o.errorSentence(c).length > 10, c);
+assert.ok(!/key|provider|quota/i.test(o.errorSentence("invalid_key")));
+assert.strictEqual(o.errorSentence("anything-else"), o.errorSentence("provider_error"));
+// One preview per wishlist event and product, however often the event is delivered.
+assert.strictEqual(o.wishlistRequestId("evt-1", "AZY/2"), "wl_evt-1_AZY_2");
+// How long one attempt may run inside a job with a fixed end.
+assert.strictEqual(o.attemptTimeoutMs(120, 400000), 120000);
+assert.strictEqual(o.attemptTimeoutMs(240, 100000), 80000, "leaves 20 seconds to save the result");
+assert.strictEqual(o.attemptTimeoutMs(240, 40000), 0, "too little time left to be worth starting");
 
 console.log("tryon_generate_ops tests passed");

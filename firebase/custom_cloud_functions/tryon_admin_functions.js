@@ -141,7 +141,9 @@ exports.tryonAdmin = functions.runWith({ timeoutSeconds: 60, memory: "256MB" }).
     case "get_request": {
       const snap = await db.collection(core.REQUESTS).doc(String((data && data.request_id) || "-")).get();
       if (!snap.exists) throw new functions.https.HttpsError("not-found", "That request does not exist.");
-      return { request: ops.requestView(snap.id, snap.data()) };
+      // The provider's own words about a failure are kept apart from the record the customer can read.
+      const log = await db.collection(core.LOGS).doc(snap.id).get();
+      return { request: Object.assign(ops.requestView(snap.id, snap.data()), { error_detail: log.exists ? String(log.data().error_detail || "") : "" }) };
     }
     case "list_requests":
       return listRequests(db, data);

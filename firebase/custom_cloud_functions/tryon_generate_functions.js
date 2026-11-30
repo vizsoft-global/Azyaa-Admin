@@ -15,7 +15,9 @@ const { runTryonJob } = require("./tryon_job.js");
 const { generate, TryonError, sniffMime } = require("./tryon_providers.js");
 
 const REQUESTS = "tryon_requests";
-const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
+// Two pictures travel as base64 in one request to the provider, so each is kept well under its limit.
+const MAX_IMAGE_BYTES = 7 * 1024 * 1024;
+const LOGS = "tryon_request_logs";
 const STUCK_AFTER_MS = 10 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NOW = () => admin.firestore.FieldValue.serverTimestamp();
@@ -56,19 +58,45 @@ async function writePublicSettings(db, config) {
   return view;
 }
 
-/** Fetches a picture as base64. Refuses anything that is not an image or is too large. */
+/**
+ * Fetches a picture as base64. Only from this project's storage or a public
+ * https address, checked again at every redirect; refuses anything that is not
+ * an image or is too large, and stops reading once it is.
+ */
 async function fetchImage(url) {
+  const buckets = projectBuckets();
   let response;
+  let address = String(url || "");
   try {
-    response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(30000) });
+    for (let hop = 0; ; hop += 1) {
+      if (!ops.isFetchable(address, buckets)) throw new TryonError("bad_input", "A picture's address is not allowed.");
+      response = await fetch(address, { redirect: "manual", signal: AbortSignal.timeout(30000) });
+      if (response.status < 300 || response.status >= 400) break;
+      const next = response.headers.get("location");
+      if (!next || hop >= 3) throw new TryonError("bad_input", "A picture could not be opened.");
+      address = new URL(next, address).toString();
+    }
   } catch (err) {
+    if (err instanceof TryonError) throw err;
     throw new TryonError("bad_input", "A picture could not be opened.");
   }
   if (!response.ok) throw new TryonError("bad_input", "A picture could not be opened (" + response.status + ").");
   const declared = Number(response.headers.get("content-length") || 0);
   if (declared > MAX_IMAGE_BYTES) throw new TryonError("bad_input", "A picture is too large.");
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (!bytes.length || bytes.length > MAX_IMAGE_BYTES) throw new TryonError("bad_input", "A picture is empty or too large.");
+  const chunks = [];
+  let size = 0;
+  try {
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      if (size > MAX_IMAGE_BYTES) throw new TryonError("bad_input", "A picture is too large.");
+      chunks.push(Buffer.from(chunk));
+    }
+  } catch (err) {
+    if (err instanceof TryonError) throw err;
+    throw new TryonError("bad_input", "A picture could not be opened.");
+  }
+  const bytes = Buffer.concat(chunks);
+  if (!bytes.length) throw new TryonError("bad_input", "A picture is empty.");
   const base64 = bytes.toString("base64");
   const type = String(response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
   const mimeType = ["image/jpeg", "image/png", "image/webp"].includes(type) ? type : sniffMime(base64, "");
@@ -91,23 +119,53 @@ async function claim(db, requestId) {
     const snap = await txn.get(ref);
     const data = snap.exists ? snap.data() : null;
     if (!data || data.status !== ops.STATUS.PENDING || data.source !== "function") return null;
-    txn.update(ref, { status: ops.STATUS.PROCESSING, started_at: NOW(), attempt: (Number(data.attempt) || 0) + 1, error: "", error_code: "" });
-    return data;
+    const attempt = (Number(data.attempt) || 0) + 1;
+    txn.update(ref, { status: ops.STATUS.PROCESSING, started_at: NOW(), attempt, error: "", error_code: "" });
+    return Object.assign({}, data, { attempt });
   });
 }
 
-/** Writes "failed" and gives back what the request was charged, once. */
-async function failAndRefund(db, requestId, fields) {
+/**
+ * True when the run that claimed `attempt` is still the one in charge of the
+ * request. A run that was cut off and wakes up late (after the sweep ended its
+ * request, or after a retry started a newer attempt) must change nothing.
+ */
+const stillOurs = (data, attempt) => attempt === undefined || (data.status === ops.STATUS.PROCESSING && (Number(data.attempt) || 0) === attempt);
+
+/**
+ * Writes "failed" and gives back what the request was charged, once. With an
+ * `attempt` (a job's own failure) it acts only while that attempt is running;
+ * without one (the sweep) it acts on any request that has not finished.
+ * The provider's own words go to a log only the panel can read.
+ */
+async function failAndRefund(db, requestId, fields, attempt) {
+  const ref = db.collection(REQUESTS).doc(requestId);
+  const { error_detail: detail, ...shown } = fields;
+  const wrote = await db.runTransaction(async (txn) => {
+    const snap = await txn.get(ref);
+    const data = snap.exists ? snap.data() : null;
+    if (!data || [ops.STATUS.COMPLETED, ops.STATUS.FAILED, ops.STATUS.ARCHIVED].includes(data.status) || !stillOurs(data, attempt)) return false;
+    const owed = data.credits_refunded === true ? 0 : Number(data.credits_charged) || 0;
+    // A customer whose account was removed has nowhere to take the credits back to.
+    const userRef = owed > 0 && data.user_id ? db.collection("users").doc(data.user_id) : null;
+    const userExists = userRef ? (await txn.get(userRef)).exists : false;
+    txn.update(ref, Object.assign({}, shown, { status: ops.STATUS.FAILED, finished_at: NOW(), credits_refunded: userExists ? true : data.credits_refunded === true }));
+    if (userExists) txn.update(userRef, { "user_vto.user_vto_credit_points": admin.firestore.FieldValue.increment(owed) });
+    return true;
+  });
+  if (wrote && detail) {
+    await db.collection(LOGS).doc(requestId).set({ error_detail: String(detail).slice(0, 1000), error_code: shown.error_code || "", at: NOW() }, { merge: true }).catch(() => null);
+  }
+}
+
+/** Writes "completed", only while the attempt that made the picture is still the one running. */
+async function completeIfOurs(db, requestId, fields, attempt) {
   const ref = db.collection(REQUESTS).doc(requestId);
   await db.runTransaction(async (txn) => {
     const snap = await txn.get(ref);
     const data = snap.exists ? snap.data() : null;
-    if (!data || data.status === ops.STATUS.COMPLETED || data.status === ops.STATUS.FAILED) return;
-    const owed = data.credits_refunded === true ? 0 : Number(data.credits_charged) || 0;
-    txn.update(ref, Object.assign({}, fields, { status: ops.STATUS.FAILED, finished_at: NOW(), credits_refunded: owed > 0 ? true : data.credits_refunded === true }));
-    if (owed > 0 && data.user_id) {
-      txn.update(db.collection("users").doc(data.user_id), { "user_vto.user_vto_credit_points": admin.firestore.FieldValue.increment(owed) });
-    }
+    if (!data || !stillOurs(data, attempt) || data.status !== ops.STATUS.PROCESSING) return;
+    txn.update(ref, Object.assign({}, fields, { status: ops.STATUS.COMPLETED, finished_at: NOW(), error: "", error_code: "" }));
   });
 }
 
@@ -118,8 +176,8 @@ function jobDeps(db) {
     fetchImage,
     generate,
     saveResult,
-    complete: (id, fields) => db.collection(REQUESTS).doc(id).update(Object.assign({}, fields, { status: ops.STATUS.COMPLETED, finished_at: NOW(), error: "", error_code: "" })),
-    fail: (id, fields) => failAndRefund(db, id, fields),
+    complete: (id, fields, attempt) => completeIfOurs(db, id, fields, attempt),
+    fail: (id, fields, attempt) => failAndRefund(db, id, fields, attempt),
     now: () => Date.now(),
   };
 }
@@ -130,7 +188,8 @@ function jobDeps(db) {
  * Throws an HttpsError for `no_credits` and `in_flight`.
  */
 async function createRequest(db, input) {
-  const ref = db.collection(REQUESTS).doc();
+  // A given id (wishlist previews) makes the write fail if that request already exists.
+  const ref = input.docId ? db.collection(REQUESTS).doc(input.docId) : db.collection(REQUESTS).doc();
   const userRef = db.collection("users").doc(input.uid);
   const cost = input.charge ? input.cost : 0;
   const balance = await db.runTransaction(async (txn) => {
@@ -143,7 +202,7 @@ async function createRequest(db, input) {
       if (points < cost) throw refuse("no_credits", "You do not have enough try-on credits.");
       txn.update(userRef, { "user_vto.user_vto_credit_points": admin.firestore.FieldValue.increment(-cost), "user_vto.user_vto_history": admin.firestore.FieldValue.arrayUnion(ref.id) });
     }
-    txn.set(ref, {
+    txn.create(ref, {
       id: ref.id,
       created_at: NOW(),
       user_id: input.uid,
@@ -173,6 +232,7 @@ exports.writePublicSettings = writePublicSettings;
 exports.createRequest = createRequest;
 exports.projectBuckets = projectBuckets;
 exports.REQUESTS = REQUESTS;
+exports.LOGS = LOGS;
 
 /** The app asks for a try-on. */
 exports.tryonCreateRequest = functions.runWith({ timeoutSeconds: 60, memory: "256MB" }).https.onCall(async (data, context) => {
@@ -229,6 +289,8 @@ async function retryRequest(db, requestId, caller) {
     if (!data || data.source !== "function") throw new functions.https.HttpsError("not-found", "That request does not exist.");
     if (data.user_id !== caller.uid && !caller.isAdmin) throw new functions.https.HttpsError("permission-denied", "That is not your request.");
     if (data.status !== ops.STATUS.FAILED) throw refuse("in_flight", "Only a failed request can be tried again.");
+    // Previews and tests are free, so only the panel may run them again.
+    if (!caller.isAdmin && (data.kind || ops.KIND.MANUAL) !== ops.KIND.MANUAL) throw new functions.https.HttpsError("permission-denied", "This request cannot be tried again.");
     const pays = data.user_id === caller.uid && !caller.isAdmin && (data.kind || ops.KIND.MANUAL) === ops.KIND.MANUAL;
     let charged = 0;
     if (pays) {
@@ -272,14 +334,26 @@ exports.sweepStuckTryonRequests = functions
   .pubsub.schedule("every 10 minutes")
   .onRun(async () => {
     const db = admin.firestore();
-    const snap = await db.collection(REQUESTS).where("status", "==", ops.STATUS.PROCESSING).limit(200).get();
+    // "processing" is a run that died; "pending" is one that never started (a lost event). Both hold the customer's credit.
+    const [running, waiting] = await Promise.all([
+      db.collection(REQUESTS).where("status", "==", ops.STATUS.PROCESSING).limit(200).get(),
+      db.collection(REQUESTS).where("status", "==", ops.STATUS.PENDING).limit(200).get(),
+    ]);
     const cutoff = Date.now() - STUCK_AFTER_MS;
+    const at = (value) => (value && typeof value.toMillis === "function" ? value.toMillis() : 0);
     let ended = 0;
-    for (const doc of snap.docs) {
-      const started = doc.data().started_at;
-      if (started && typeof started.toMillis === "function" && started.toMillis() > cutoff) continue;
-      await failAndRefund(db, doc.id, { error: "The request did not finish in time.", error_code: "timeout" });
-      ended += 1;
+    for (const doc of running.docs.concat(waiting.docs)) {
+      const data = doc.data();
+      if (data.source !== "function") continue;
+      const since = data.status === ops.STATUS.PROCESSING ? at(data.started_at) : at(data.created_at);
+      if (since > cutoff) continue;
+      try {
+        await failAndRefund(db, doc.id, { error: ops.errorSentence("timeout"), error_code: "timeout" });
+        ended += 1;
+      } catch (err) {
+        // One bad record must not stop the rest from being ended.
+        console.error("tryon sweep could not end", doc.id, (err && err.message) || err);
+      }
     }
     if (ended) console.log("tryon sweep ended", ended, "stuck requests");
     return null;
@@ -305,12 +379,10 @@ exports.onUserWishlistTryon = functions
     } catch (_) {
       return null;
     }
-    const recentSnap = await db.collection(REQUESTS).where("user_id", "==", uid).where("kind", "==", ops.KIND.WISHLIST).limit(300).get();
-    const since = Date.now() - DAY_MS;
-    let recentCount = recentSnap.docs.filter((doc) => {
-      const at = doc.data().created_at;
-      return at && typeof at.toMillis === "function" && at.toMillis() > since;
-    }).length;
+    // The last day's requests of this customer, newest first (served by the index the app's history already uses).
+    const since = admin.firestore.Timestamp.fromMillis(Date.now() - DAY_MS);
+    const recentSnap = await db.collection(REQUESTS).where("user_id", "==", uid).where("created_at", ">", since).orderBy("created_at", "desc").limit(300).get();
+    let recentCount = recentSnap.docs.filter((doc) => doc.data().kind === ops.KIND.WISHLIST).length;
 
     for (const productId of added.slice(0, 5)) {
       const productSnap = await db.collection("products").where("product_id", "==", productId).limit(1).get();
@@ -329,8 +401,13 @@ exports.onUserWishlistTryon = functions
         console.log("tryon wishlist preview skipped", productId, decision.reason);
         continue;
       }
-      await createRequest(db, { uid, kind: ops.KIND.WISHLIST, charge: false, productRef: productDoc.ref, productId, personImage: decision.personImage, outfitImage: decision.outfitImage });
-      recentCount += 1;
+      try {
+        await createRequest(db, { uid, docId: ops.wishlistRequestId(context.eventId, productId), kind: ops.KIND.WISHLIST, charge: false, productRef: productDoc.ref, productId, personImage: decision.personImage, outfitImage: decision.outfitImage });
+        recentCount += 1;
+      } catch (err) {
+        // The same event delivered twice: the preview is already on its way.
+        if (!(err && (err.code === 6 || /already exists/i.test(String(err.message))))) throw err;
+      }
     }
     return null;
   });

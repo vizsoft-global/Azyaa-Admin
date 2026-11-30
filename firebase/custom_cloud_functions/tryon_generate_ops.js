@@ -65,8 +65,8 @@ function withDefaults(stored) {
 const bySort = (a, b) => whole(a.sort_order, 0) - whole(b.sort_order, 0);
 
 /** The model row and its provider, checked usable; throws `OpsError` (`no_model` or `invalid_key`). */
-function usable(model, providers) {
-  if (!model || model.enabled !== true) throw new OpsError("no_model", "No try-on model is switched on.");
+function usable(model, providers, allowDisabled) {
+  if (!model || (model.enabled !== true && !allowDisabled)) throw new OpsError("no_model", "No try-on model is switched on.");
   const provider = (providers || {})[model.provider_id];
   if (!provider || provider.enabled === false) throw new OpsError("no_model", "The provider of the chosen model is switched off.");
   if (!text(provider.api_key)) throw new OpsError("invalid_key", "No API key is saved for " + (provider.label || model.provider_id) + ".");
@@ -77,13 +77,13 @@ function usable(model, providers) {
  * Which model runs a request: the one named, else the one in settings, else
  * the default row with the lowest sort order, else the first enabled row.
  */
-function pickModel({ settings, models, providers, modelId }) {
+function pickModel({ settings, models, providers, modelId, allowDisabled }) {
   const rows = (models || []).slice().sort(bySort);
   const named = text(modelId) || text(settings && settings.default_model_id);
   let model = named ? rows.find((row) => row.model_id === named) : null;
   if (named && !model) throw new OpsError("no_model", "The chosen try-on model no longer exists.");
   if (!model) model = rows.find((row) => row.enabled === true && row.is_default === true) || rows.find((row) => row.enabled === true);
-  return usable(model, providers);
+  return usable(model, providers, allowDisabled === true && Boolean(text(modelId)));
 }
 
 /** The alternative model to try after a failure, or null when there is none worth trying. */
@@ -145,9 +145,10 @@ function isOwnPhoto(url, uid, buckets) {
   }
   if (parsed.protocol !== "https:" || parsed.hostname !== "firebasestorage.googleapis.com" || !uid) return false;
   const match = /^\/v0\/b\/([^/]+)\/o\/(.+)$/.exec(parsed.pathname);
-  if (!match || !(buckets || []).includes(decodeURIComponent(match[1]))) return false;
+  if (!match) return false;
   let path;
   try {
+    if (!(buckets || []).includes(decodeURIComponent(match[1]))) return false;
     path = decodeURIComponent(match[2]);
   } catch (_) {
     return false;
@@ -164,15 +165,61 @@ function isPublicHttpsUrl(url) {
     return false;
   }
   if (parsed.protocol !== "https:") return false;
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".internal") || host.endsWith(".local")) return false;
   if (host.includes(":")) return false; // a bare IPv6 address
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
   if (v4) {
     const [a, b] = [Number(v4[1]), Number(v4[2])];
-    if (a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || a >= 224) return false;
+    if (a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || (a === 198 && (b === 18 || b === 19)) || a >= 224) return false;
   }
   return host.includes(".");
+}
+
+/** A file in one of this project's storage buckets, by its download address. */
+function isProjectStorageUrl(url, buckets) {
+  try {
+    const parsed = new URL(String(url));
+    const match = /^\/v0\/b\/([^/]+)\/o\/.+$/.exec(parsed.pathname);
+    return parsed.protocol === "https:" && parsed.hostname === "firebasestorage.googleapis.com" && Boolean(match) && (buckets || []).includes(decodeURIComponent(match[1]));
+  } catch (_) {
+    return false;
+  }
+}
+
+/** An address the back office is willing to fetch a picture from. */
+function isFetchable(url, buckets) {
+  return isProjectStorageUrl(url, buckets) || isPublicHttpsUrl(url);
+}
+
+const SENTENCES = {
+  invalid_key: "Try-on is not available right now. Please try again later.",
+  no_model: "Try-on is not available right now. Please try again later.",
+  provider_error: "Try-on is not available right now. Please try again later.",
+  rate_limited: "Try-on is busy right now. Please try again in a few minutes.",
+  timeout: "This took too long. Please try again.",
+  blocked: "This photo could not be used. Please try another photo.",
+  no_image: "No picture could be made from this photo. Please try another photo.",
+  bad_input: "A picture could not be opened. Please upload your photo again.",
+};
+
+/** What a failed request says on the record the customer can read. The provider's own words are kept elsewhere. */
+function errorSentence(code) {
+  return SENTENCES[code] || SENTENCES.provider_error;
+}
+
+/** The document id of a wishlist preview: one per event and product, so a repeated event cannot make two. */
+function wishlistRequestId(eventId, productId) {
+  return "wl_" + String(eventId).replace(/[^A-Za-z0-9_-]/g, "_") + "_" + String(productId).replace(/[^A-Za-z0-9_-]/g, "_");
+}
+
+/**
+ * How long one provider attempt may run: the model's own limit, cut to what is
+ * left of the job minus 20 seconds to save the result. 0 means "do not start".
+ */
+function attemptTimeoutMs(timeoutSeconds, remainingMs) {
+  const allowed = Math.min((Number(timeoutSeconds) || 120) * 1000, remainingMs - 20000);
+  return allowed >= 30000 ? allowed : 0;
 }
 
 /** Checks what the app sent to `tryonCreateRequest`. */
@@ -236,7 +283,7 @@ function wishlistDecision({ settings, user, uid, buckets, product, existingStatu
   if (!product) return { ok: false, reason: "no_product" };
   if (!tryonAllowedFor(product)) return { ok: false, reason: "tryon_off" };
   const outfitImage = productPicture(product);
-  if (!outfitImage) return { ok: false, reason: "no_picture" };
+  if (!outfitImage || !isFetchable(outfitImage, buckets)) return { ok: false, reason: "no_picture" };
   if ((existingStatuses || []).some((status) => [STATUS.PENDING, STATUS.PROCESSING, STATUS.COMPLETED].includes(status))) return { ok: false, reason: "exists" };
   if ((recentCount || 0) >= settings.wishlist_daily_cap) return { ok: false, reason: "daily_cap" };
   return { ok: true, personImage: photos[photos.length - 1], outfitImage };
@@ -319,7 +366,7 @@ function cleanModel(input, providers) {
   if (!API_STYLES.includes(view.api_style) || !(STYLES_OF[provider.kind] || []).includes(view.api_style)) return { ok: false, message: "That request style does not belong to this provider." };
   if (!view.resolutions.includes(view.default_resolution)) view.default_resolution = view.resolutions[0] || "";
   view.credit_cost = clamp(view.credit_cost, 0, 100);
-  view.timeout_seconds = clamp(view.timeout_seconds, 10, 540);
+  view.timeout_seconds = clamp(view.timeout_seconds, 10, 240);
   return { ok: true, value: view };
 }
 
@@ -376,6 +423,11 @@ module.exports = {
   publicSettings,
   isOwnPhoto,
   isPublicHttpsUrl,
+  isProjectStorageUrl,
+  isFetchable,
+  errorSentence,
+  wishlistRequestId,
+  attemptTimeoutMs,
   validateCreateInput,
   productPictures,
   productPicture,

@@ -200,7 +200,8 @@ async function generate(input, deps) {
   let status = 0;
   let text = "";
   try {
-    const response = await doFetch(request.url, { method: request.method, headers: request.headers, body: request.body, signal: controller.signal });
+    // A redirect is refused: the key header must never follow one to another host.
+    const response = await doFetch(request.url, { method: request.method, headers: request.headers, body: request.body, signal: controller.signal, redirect: "error" });
     status = response.status;
     text = await response.text();
     if (!response.ok) {
