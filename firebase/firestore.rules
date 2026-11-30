@@ -300,6 +300,33 @@ service cloud.firestore {
       allow write: if isOffice();
     }
 
+    // Virtual try-on. Keys, models and settings are for the back office only:
+    // the admin panel reaches them through the tryonAdmin function, never here.
+    match /tryon_providers/{document} {
+      allow read, write: if false;
+    }
+    match /tryon_models/{document} {
+      allow read, write: if false;
+    }
+    match /tryon_settings/current {
+      allow read, write: if false;
+    }
+    // The three values the customer app needs (on/off, credit cost, previews on/off).
+    match /tryon_settings/public {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+    // A customer reads their own try-ons. Requests are made by the back office
+    // (tryonCreateRequest), which takes the credits; the app may only archive one.
+    match /tryon_requests/{document} {
+      allow read: if signedIn() && resource.data.user_id == request.auth.uid;
+      allow update: if signedIn()
+        && resource.data.user_id == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status == 'archived';
+      allow create, delete: if false;
+    }
+
     // Store Valley's answers and latest status. Read by the customer app for
     // tracking; changed only by panel staff and the back office.
     match /logistics_response/{document} {
