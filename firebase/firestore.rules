@@ -141,7 +141,7 @@ service cloud.firestore {
     // them before anyone signs in, so they are public; they hold display text only.
     match /ui_translations/{document} {
       allow read: if true;
-      allow create, update: if isOffice();
+      allow create, update: if isOffice() && document in ['admin', 'app'];
       allow delete: if isSuperAdmin();
     }
 
