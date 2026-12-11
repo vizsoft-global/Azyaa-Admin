@@ -98,6 +98,12 @@ const TABLE = {
     update: () => ({ "settings_company_info.name": "Changed" }),
     rows: { anon: "get list", customer: "get list", designer: "get list", office: "get list update", super: "all" },
   },
+  // Interface words from the Translations page: read before sign-in by both apps, written by the office.
+  ui_translations: {
+    doc: () => ({ entries: { Logout: { en: "", ar: "خروج" } } }),
+    update: () => ({ "entries.Profile": { en: "", ar: "الملف" } }),
+    rows: { anon: "get list", customer: "get list", designer: "get list", office: "get list create update", super: "all" },
+  },
   // The shared counters: both apps bump them while signed in.
   id_map: {
     doc: () => ({ type: "Main", order_id: 1 }),

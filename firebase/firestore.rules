@@ -136,6 +136,15 @@ service cloud.firestore {
       allow create, delete: if isSuperAdmin();
     }
 
+    // Interface words rewritten on the panel's Translations page ("Panel words", "App words"):
+    // ui_translations/admin for the panel, ui_translations/app for the customer app. Both read
+    // them before anyone signs in, so they are public; they hold display text only.
+    match /ui_translations/{document} {
+      allow read: if true;
+      allow create, update: if isOffice();
+      allow delete: if isSuperAdmin();
+    }
+
     // The panel's media library.
     match /images/{document} {
       allow read, write: if isStaff();
