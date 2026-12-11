@@ -98,6 +98,15 @@ const TABLE = {
     update: () => ({ "settings_company_info.name": "Changed" }),
     rows: { anon: "get list", customer: "get list", designer: "get list", office: "get list update", super: "all" },
   },
+  // Interface words from the Translations page: read before sign-in by both apps, written by the office.
+  ui_translations: {
+    doc: () => ({ entries: { Logout: { en: "", ar: "خروج" } } }),
+    // Only the two records ui_translations/admin and /app can be written, so editing a sample
+    // record is checked in panel-flows.test.js (uiWords) instead of here.
+    ops: ["get", "list", "create", "delete"],
+    create: (db, persona) => ({ id: "app", data: { entries: {}, made_by: persona } }),
+    rows: { anon: "get list", customer: "get list", designer: "get list", office: "get list create update", super: "all" },
+  },
   // The shared counters: both apps bump them while signed in.
   id_map: {
     doc: () => ({ type: "Main", order_id: 1 }),

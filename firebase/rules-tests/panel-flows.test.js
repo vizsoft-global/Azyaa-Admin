@@ -362,6 +362,22 @@ async function finance(env) {
   await no(getDoc(doc(db, "transactions", "tr-designer2")), "designer opens another designer's payout");
 }
 
+// translation-page.tsx "Panel words" / "App words": one merge write per saved word.
+async function uiWords(env) {
+  const admin = dbOf(env, "admin1");
+  const designer = dbOf(env, "designer1");
+  const anon = dbOf(env, "anon");
+  const word = (ar) => ({ entries: { "Hello {name}": { en: "", ar } }, updated_at: serverTimestamp(), updated_by: "admin1" });
+  await ok(setDoc(doc(admin, "ui_translations", "admin"), word("أهلًا {name}"), { merge: true }), "ui-words-tab.tsx: office saves a panel word");
+  await ok(setDoc(doc(admin, "ui_translations", "app"), word("مرحبا {name}"), { merge: true }), "ui-words-tab.tsx: office saves an app word");
+  await ok(setDoc(doc(admin, "ui_translations", "admin"), { entries: { "Hello {name}": deleteField() }, updated_at: serverTimestamp() }, { merge: true }), "ui-words-tab.tsx: office goes back to the built-in text");
+  await ok(getDoc(doc(anon, "ui_translations", "admin")), "word-overrides.tsx: the panel reads its words before sign-in");
+  await ok(getDoc(doc(anon, "ui_translations", "app")), "the app reads its words before sign-in");
+  await no(setDoc(doc(designer, "ui_translations", "admin"), word("x {name}"), { merge: true }), "a designer rewrites panel words");
+  await no(setDoc(doc(anon, "ui_translations", "app"), word("x {name}"), { merge: true }), "anyone rewrites app words");
+  await no(setDoc(doc(admin, "ui_translations", "other"), word("x {name}")), "office makes a third words record");
+}
+
 async function runPanelFlows(env) {
   await seedWorld(env);
   await signInAndShell(env);
@@ -373,6 +389,7 @@ async function runPanelFlows(env) {
   await media(env);
   await marketing(env);
   await finance(env);
+  await uiWords(env);
 }
 
 module.exports = { runPanelFlows };
